@@ -1,15 +1,6 @@
 import { useCallback, useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
-import {
-  AnimatePresence,
-  motion,
-  useMotionValue,
-  useReducedMotion,
-  useTransform,
-  type PanInfo,
-} from "motion/react";
-import { toast } from "sonner";
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { AnimatePresence, useReducedMotion } from "motion/react";
 import {
   BookOpen,
   CalendarPlus,
@@ -21,8 +12,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useAuth } from "@/lib/auth";
-import { createMealPlanEntry, type Recipe } from "@/lib/api";
+import type { Recipe } from "@/lib/api";
 import { formatDateKey } from "@/lib/date-range";
 import {
   MOODS,
@@ -31,21 +21,24 @@ import {
   type Mood,
   type RecommendationInput,
 } from "@/lib/recommendations/score";
-import {
-  RECOMMENDATION_QUERY_KEY,
-  useRecommendationData,
-} from "@/lib/recommendations/use-recommendation-data";
+import { useRecommendationData } from "@/lib/recommendations/use-recommendation-data";
 import {
   deckReducer,
   countDecisions,
-  EMPTY_DECK,
-  parseStoredDeck,
   remainingCards,
   shortlistIds,
   type DeckDecision,
-  type DeckState,
 } from "@/lib/recommendations/deck-state";
+import {
+  deckSeed,
+  loadDeck,
+  loadShuffleCount,
+  saveDeck,
+  saveShuffleCount,
+} from "@/lib/recommendations/deck-storage";
 import { DeckCardBody } from "@/components/app/deck/DeckCardBody";
+import { SwipeCard } from "@/components/app/deck/SwipeCard";
+import { useCookTonight, useInvalidatePlans } from "@/components/app/deck/use-cook-tonight";
 import { MealPlanEntryForm } from "@/components/app/MealPlanEntryForm";
 
 export const Route = createFileRoute("/_authenticated/app/tonight")({
@@ -53,40 +46,9 @@ export const Route = createFileRoute("/_authenticated/app/tonight")({
   component: TonightPage,
 });
 
-const SWIPE_DISTANCE = 110;
-const SWIPE_VELOCITY = 500;
-
-// One deck per calendar day; a skip is "not now", never "never".
-function storageKey(): string {
-  return `simmeri:tonight-deck:${formatDateKey(new Date())}`;
-}
-
-function loadDeck(): DeckState {
-  try {
-    return parseStoredDeck(window.sessionStorage.getItem(storageKey()));
-  } catch {
-    return EMPTY_DECK;
-  }
-}
-
-// How many times the user pressed Shuffle today (part of the shuffle seed).
-function shuffleKey(): string {
-  return `simmeri:tonight-shuffle:${formatDateKey(new Date())}`;
-}
-
-function loadShuffleCount(): number {
-  try {
-    const n = Number(window.sessionStorage.getItem(shuffleKey()));
-    return Number.isInteger(n) && n > 0 ? n : 0;
-  } catch {
-    return 0;
-  }
-}
-
 function TonightPage() {
-  const { user } = useAuth();
-  const navigate = useNavigate();
-  const qc = useQueryClient();
+  const invalidatePlans = useInvalidatePlans();
+  const { cookingId, cookThis: cookRecipe } = useCookTonight();
   const reduceMotion = useReducedMotion() ?? false;
   const { data, isLoading, error, dataUpdatedAt } = useRecommendationData();
 
@@ -95,24 +57,10 @@ function TonightPage() {
   const [exitDirection, setExitDirection] = useState<1 | -1>(1);
   const [announcement, setAnnouncement] = useState("");
   const [planRecipe, setPlanRecipe] = useState<Recipe | null>(null);
-  const [cookingId, setCookingId] = useState<string | null>(null);
   const [shuffleCount, setShuffleCount] = useState(loadShuffleCount);
 
-  useEffect(() => {
-    try {
-      window.sessionStorage.setItem(shuffleKey(), String(shuffleCount));
-    } catch {
-      // Not critical: the shuffle just resets to today's default order.
-    }
-  }, [shuffleCount]);
-
-  useEffect(() => {
-    try {
-      window.sessionStorage.setItem(storageKey(), JSON.stringify(deck));
-    } catch {
-      // Storage unavailable (private mode etc.) — the deck still works in memory.
-    }
-  }, [deck]);
+  useEffect(() => saveShuffleCount(shuffleCount), [shuffleCount]);
+  useEffect(() => saveDeck(deck), [deck]);
 
   // `now` is fixed per data load so scores don't drift between renders.
   const now = useMemo(() => new Date(dataUpdatedAt || Date.now()), [dataUpdatedAt]);
@@ -127,7 +75,7 @@ function TonightPage() {
   // shop (fine when planning a later day), then ones missing a core item.
   // Within each group the order is shuffled per day (and per Shuffle press),
   // so the same recipes don't always lead and others aren't always last.
-  const seed = `${formatDateKey(now)}:${shuffleCount}`;
+  const seed = deckSeed(now, shuffleCount);
   const ranked = useMemo(
     () =>
       data
@@ -203,44 +151,10 @@ function TonightPage() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [decide, undo, planRecipe]);
 
-  function invalidatePlans() {
-    qc.invalidateQueries({ queryKey: RECOMMENDATION_QUERY_KEY });
-    qc.invalidateQueries({ queryKey: ["meal-plan-entries"] });
-    qc.invalidateQueries({ queryKey: ["dashboard"] });
-  }
-
-  // "Cook this" = make it tonight's dinner (an explicit, reversible plan
-  // entry — not a cooking-history record, since nothing is cooked yet), then
-  // open the recipe to start cooking.
-  async function cookThis(recipeId: string) {
+  // "Cook this" makes it tonight's dinner, then opens the recipe.
+  function cookThis(recipeId: string) {
     const recipe = data?.recipesById.get(recipeId);
-    if (!user || !recipe || cookingId) return;
-    setCookingId(recipeId);
-    try {
-      if (data?.plannedTodayIds.has(recipeId)) {
-        toast.success(`${recipe.title} is already on today's plan. Enjoy!`);
-      } else {
-        await createMealPlanEntry({
-          userId: user.id,
-          recipeId,
-          plannedDate: formatDateKey(new Date()),
-          mealType: "dinner",
-          servings: recipe.servings,
-          notes: null,
-        });
-        toast.success(`${recipe.title} is tonight's dinner.`);
-      }
-      invalidatePlans();
-      navigate({ to: "/app/recipes/$recipeId", params: { recipeId } });
-    } catch (e) {
-      const message =
-        typeof e === "object" && e !== null && "message" in e
-          ? String((e as { message: unknown }).message)
-          : null;
-      toast.error(message || "Couldn't add this to tonight's plan.");
-    } finally {
-      setCookingId(null);
-    }
+    if (recipe) void cookRecipe(recipe, data?.plannedTodayIds.has(recipeId) ?? false);
   }
 
   function startOver() {
@@ -564,77 +478,6 @@ function TonightPage() {
         />
       )}
     </div>
-  );
-}
-
-interface SwipeCardProps {
-  title: string;
-  reduceMotion: boolean;
-  onSwipe: (decision: DeckDecision) => void;
-  children: ReactNode;
-}
-
-// The draggable top card. Swiping is an optional shortcut — every action is
-// also a visible button and a keyboard key — and drag still works with
-// reduced motion, just without tilt or fly-out animation.
-function SwipeCard({ title, reduceMotion, onSwipe, children }: SwipeCardProps) {
-  const x = useMotionValue(0);
-  const rotate = useTransform(x, [-220, 220], [-10, 10]);
-  const skipHint = useTransform(x, [-SWIPE_DISTANCE, -24], [1, 0]);
-  const shortlistHint = useTransform(x, [24, SWIPE_DISTANCE], [0, 1]);
-
-  const transition = reduceMotion
-    ? { duration: 0 }
-    : { type: "spring" as const, stiffness: 320, damping: 30 };
-  const variants = {
-    enter: { opacity: 0, scale: reduceMotion ? 1 : 0.96, y: reduceMotion ? 0 : 10 },
-    center: { opacity: 1, scale: 1, y: 0, transition },
-    exit: (direction: 1 | -1) =>
-      reduceMotion
-        ? { opacity: 0, transition: { duration: 0 } }
-        : {
-            x: direction * 520,
-            rotate: direction * 14,
-            opacity: 0,
-            transition: { duration: 0.28 },
-          },
-  };
-
-  function handleDragEnd(_: unknown, info: PanInfo) {
-    if (info.offset.x > SWIPE_DISTANCE || info.velocity.x > SWIPE_VELOCITY) onSwipe("shortlist");
-    else if (info.offset.x < -SWIPE_DISTANCE || info.velocity.x < -SWIPE_VELOCITY) onSwipe("skip");
-  }
-
-  return (
-    <motion.article
-      aria-label={title}
-      variants={variants}
-      initial="enter"
-      animate="center"
-      exit="exit"
-      drag="x"
-      dragSnapToOrigin
-      dragElastic={0.7}
-      onDragEnd={handleDragEnd}
-      style={{ x, rotate: reduceMotion ? 0 : rotate }}
-      className="relative z-10 cursor-grab touch-pan-y select-none overflow-hidden rounded-[28px] bg-background text-coffee shadow-[var(--shadow-cozy)] active:cursor-grabbing"
-    >
-      <motion.span
-        aria-hidden="true"
-        style={{ opacity: skipHint }}
-        className="pointer-events-none absolute right-4 top-16 z-20 -rotate-6 rounded-xl border-2 border-cocoa bg-background/90 px-3 py-1 font-display text-lg font-semibold text-cocoa"
-      >
-        Skip
-      </motion.span>
-      <motion.span
-        aria-hidden="true"
-        style={{ opacity: shortlistHint }}
-        className="pointer-events-none absolute left-4 top-16 z-20 rotate-6 rounded-xl border-2 border-terracotta bg-background/90 px-3 py-1 font-display text-lg font-semibold text-terracotta"
-      >
-        Shortlist ♥
-      </motion.span>
-      {children}
-    </motion.article>
   );
 }
 

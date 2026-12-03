@@ -19,6 +19,7 @@ The active roadmap closes the gap between what the landing page promises and wha
 | 6b | Screenshot/photo import (Gemini vision): up to 5 images via picker, drag-and-drop, or clipboard paste | **In review** (branch `feat/import-anywhere-6b`) |
 | 6c | Video import: YouTube links and uploaded clips (Gemini video); social links get guidance | **In review** (branch `feat/import-anywhere-6c`) |
 | 6d | X/TikTok captions via official oEmbed; installable app + Android Share target | **In review** (branch `feat/import-anywhere-6d`) |
+| H | Home dashboard redesign (cozy "life dashboard" layout) with Tonight's Deck swipeable on Home | **In review** (branch `feat/home-dashboard`) |
 
 Deferred (not in this roadmap): screenshot import, offline/PWA, household sharing, drag-and-drop planner, Free/Premium entitlements and billing.
 
@@ -108,6 +109,17 @@ Design change from Wave 3 §C (stored `canonical_ingredient_id` on rows): matchi
 - Dry ingredients convert cups ↔ grams with a typical weight per cup (`src/lib/units/densities.ts`, keyed by catalog ingredient via the Phase 2 matcher) and are marked "≈"; liquids convert to ml.
 - Oven temperatures in steps convert °F ↔ °C, keeping the original in parentheses.
 - No migration: densities live in code; canonical keys come from the existing catalog.
+
+## Home dashboard (after MVP 2)
+
+The state before this change is saved as git tag `mvp-2` (commit `497bb79`); the earlier course submission is `course-submission-v1`.
+
+- `/app` rebuilt as a warm dashboard: photo banner, greeting card (date, recipes ready to cook, today's focus meal, Meri's line of the day), quick-navigation photo tiles, quick actions, Meri's daily tip, coming-up-this-week table with readiness, monthly meal calendar (prev/next/today, each day opens the Planner day view), Today's meals by slot, Last cooked (own photo or cover, rating, note), Kitchen check (running low / out of stock / unknown), and a recipe mood board.
+- Tonight's Deck mini on Home: same ranking, daily shuffle, and session state as `/app/tonight` (shared `deck-storage.ts`), with Skip / Save / Cook tonight / Plan a day / View / Shuffle / Undo buttons; ← / → / Z work only while the deck has focus, so arrow keys still scroll the page.
+- Shared pieces extracted from the deck page: `SwipeCard.tsx`, `use-cook-tonight.ts`, `deck-storage.ts`. `TonightPicks` removed (replaced by the mini deck).
+- Pure helpers in `src/lib/home-dashboard.ts` (tested): month grid, daily pick, greeting, display name, kitchen attention list.
+- Layout: one column on phones (greeting → deck → today's meals first), main + right column from `xl`, three columns from `2xl`. No weather (would need a new API and location access).
+- No migration, no new packages, landing page untouched.
 
 ## Working rules
 
